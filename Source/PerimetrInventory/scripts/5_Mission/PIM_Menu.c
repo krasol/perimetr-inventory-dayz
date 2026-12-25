@@ -36,6 +36,7 @@ class PIM_Panel
 modded class InventoryMenu
 {
     protected static const string GUI = "PerimetrInventory/gui/";
+    protected static const int NEARBY = 4;
     protected static const int BACK = 0xff101311;
     protected static const int SURFACE = 0xff191d18;
     protected static const int GRID = 0xff141813;
@@ -55,7 +56,7 @@ modded class InventoryMenu
     protected Widget m_StockRoot;
     protected ref array<TextWidget> m_Stats = new array<TextWidget>;
     protected ref PIM_Rect m_DropRect;
-    protected bool m_StashMode;
+    protected bool m_CustomVisible;
     protected bool m_RotateKey;
     protected bool m_DropKey;
     protected bool m_RotateInput;
@@ -93,7 +94,13 @@ modded class InventoryMenu
     protected EntityAI m_DepositReplica;
     protected EntityAI m_MoveSource;
     protected float m_FastRefresh;
-    protected float m_OpenGrace;
+    protected bool m_StashAvailable;
+    protected TextWidget m_RightHeading;
+    protected ref array<EntityAI> m_Nearby = new array<EntityAI>;
+    protected string m_NearbyStamp;
+    protected string m_DrawnNearbyStamp;
+    protected int m_NearbyRow;
+    protected int m_MaxNearbyRow;
     protected float m_PreviewYaw = -12;
     protected bool m_TurnPreview;
     protected float m_TurnX;
@@ -134,6 +141,7 @@ modded class InventoryMenu
         m_StockRoot = super.Init();
         layoutRoot = g_Game.GetWorkspace().CreateWidgets(GUI + "host.layout");
         layoutRoot.AddChild(m_StockRoot);
+        m_StockRoot.Show(false);
         m_PerimetrRoot = Make("root", layoutRoot);
         m_PerimetrRoot.Show(false);
         m_Input = new PIM_MenuInput;
@@ -145,7 +153,6 @@ modded class InventoryMenu
     override void OnShow()
     {
         super.OnShow();
-        m_OpenGrace = 1.5;
         m_StockRoot.Show(false);
         m_Multi.Clear();
         m_QuickQueue.Clear();
@@ -155,6 +162,9 @@ modded class InventoryMenu
         m_QueryIn = 0;
         m_RefreshIn = 0;
         m_Scroll = 0;
+        m_NearbyRow = 0;
+        m_StashAvailable = false;
+        m_Nearby.Clear();
         m_Pending = 0;
         m_SelectedEntity = null;
         m_MessageTimer = 0;
@@ -162,12 +172,17 @@ modded class InventoryMenu
         m_DropKey = false;
         m_RotateInput = false;
         if (m_Player)
+        {
             m_Player.PIM_ClientState = null;
+            VicinityItemManager.GetInstance().RefreshVicinityItems();
+            m_NearbyStamp = RefreshNearby();
+            SetCustomVisible(true);
+        }
     }
 
     override void OnHide()
     {
-        SetStashMode(false);
+        SetCustomVisible(false);
         CancelDrag();
         ClearFrame();
         m_MouseDown = false;
@@ -177,15 +192,15 @@ modded class InventoryMenu
         super.OnHide();
     }
 
-    protected void SetStashMode(bool enabled)
+    protected void SetCustomVisible(bool enabled)
     {
-        if (m_StashMode == enabled)
+        if (m_CustomVisible == enabled)
             return;
-        m_StashMode = enabled;
+        m_CustomVisible = enabled;
         CancelDrag();
         m_MouseDown = (GetMouseState(MouseState.LEFT) & 0x80000000) != 0;
         m_PerimetrRoot.Show(enabled);
-        m_StockRoot.Show(!enabled);
+        m_StockRoot.Show(false);
         SetHudSuppressed(enabled);
         if (enabled)
         {
@@ -197,17 +212,11 @@ modded class InventoryMenu
             BuildFrame();
             Rebuild();
         }
-        else
-        {
-            ClearFrame();
-            SetFocus(m_StockRoot);
-            m_Inventory.Refresh();
-        }
     }
 
     override bool OnController(Widget w, int control, int value)
     {
-        if (m_StashMode)
+        if (m_CustomVisible)
             return false;
         return super.OnController(w, control, value);
     }
@@ -285,13 +294,13 @@ modded class InventoryMenu
         Panel(layer, x + width - 1, y, 1, height, color);
     }
 
-    protected void Column(float x, float width, string title)
+    protected TextWidget Column(float x, float width, string title)
     {
         Panel(m_Frame, x, m_Top, width, m_Bottom - m_Top, SURFACE);
         Outline(m_Frame, x, m_Top, width, m_Bottom - m_Top, LINE);
         Panel(m_Frame, x + 12, m_Top + 4, width - 24, 38, 0x40363324);
         Panel(m_Frame, x + 13, m_Top + 44, width - 26, 1, EDGE);
-        Label(m_Frame, title, x + 15, m_Top + 11, width - 30, 23, TEXT, true);
+        return Label(m_Frame, title, x + 15, m_Top + 11, width - 30, 23, TEXT, true);
     }
 
     protected void BuildFrame()
@@ -327,7 +336,7 @@ modded class InventoryMenu
         m_ItemName = Label(m_Frame, "", 235, 13, m_W * 0.28, 18, AMBER);
         Column(m_LeftX, m_LeftW, "ПЕРСОНАЖ");
         Column(m_MidX, m_MidW, "ИНВЕНТАРЬ");
-        Column(m_RightX, m_RightW, "ЛИЧНЫЙ СХРОН");
+        m_RightHeading = Column(m_RightX, m_RightW, "");
 
         Widget portrait = Make("layer", m_Frame);
         Place(portrait, m_LeftX + 5, m_Top + 49, m_LeftW - 10, m_Bottom - m_Top - 172);
@@ -652,23 +661,82 @@ modded class InventoryMenu
         }
     }
 
-    protected void DrawStash()
+    protected string RefreshNearby()
     {
-        m_Stash = Make("layer", m_Frame);
-        PIM_State state = m_Player.PIM_ClientState;
-        if (!state || !state.Available)
+        m_Nearby.Clear();
+        VicinityItemManager vicinity = VicinityItemManager.GetInstance();
+        string stamp;
+        foreach (EntityAI item : vicinity.GetVicinityItems())
         {
-            Panel(m_Stash, m_RightX + 13, m_Top + 57, m_RightW - 26, 84, GRID);
-            Outline(m_Stash, m_RightX + 13, m_Top + 57, m_RightW - 26, 84, LINE);
-            string message = "Проверка доступа…";
-            if (state)
-                message = "Схрон недоступен";
-            Label(m_Stash, message, m_RightX + 25, m_Top + 75, m_RightW - 50, 22, MUTED, true);
-            if (state)
-                Label(m_Stash, "Подойдите к точке доступа", m_RightX + 25, m_Top + 105, m_RightW - 50, 15, OLIVE);
+            if (!ItemBase.Cast(item) || !item.IsInventoryVisible() || item.DisableVicinityIcon() || item.GetHierarchyParent())
+                continue;
+            if (m_Player.GetInventory().IsPlaceholderEntity(item))
+                continue;
+            PIM_Entry entry = new PIM_Entry;
+            entry.Capture(item);
+            m_Nearby.Insert(item);
+            stamp += string.Format("%1/%2;", item, entry.Stamp());
+        }
+        return stamp;
+    }
+
+    protected void DrawNearby()
+    {
+        float x = m_RightX + 13;
+        float y = m_Top + 58;
+        float width = m_RightW - 26;
+        float height = m_DropRect.Y - y - 10;
+        int columns = Math.Max(1, Math.Floor(width / 82));
+        int rows = Math.Max(1, Math.Floor(height / 82));
+        int totalRows = Math.Ceil(m_Nearby.Count() / (columns * 1.0));
+        m_MaxNearbyRow = Math.Max(0, totalRows - rows);
+        m_NearbyRow = Math.Clamp(m_NearbyRow, 0, m_MaxNearbyRow);
+        PIM_Panel panel = new PIM_Panel;
+        panel.Kind = NEARBY;
+        panel.Rect = new PIM_Rect(x, y, width, height);
+        m_Panels.Insert(panel);
+        Panel(m_Stash, x, y, width, height, GRID);
+        Outline(m_Stash, x, y, width, height, LINE);
+        if (!m_Nearby.Count())
+        {
+            Label(m_Stash, "Поблизости нет предметов", x + 12, y + 10, width - 24, 21, MUTED);
             return;
         }
 
+        float cell = (width - 11) / columns;
+        int first = m_NearbyRow * columns;
+        int visible = Math.Min(rows * columns, m_Nearby.Count() - first);
+        for (int i = 0; i < visible; i++)
+        {
+            EntityAI item = m_Nearby[first + i];
+            if (!item)
+                continue;
+            PIM_Entry entry = new PIM_Entry;
+            entry.Capture(item);
+            entry.Column = i % columns;
+            entry.Row = i / columns;
+            DrawEntry(m_Stash, panel, entry, x + 3 + entry.Column * cell, y + 3 + entry.Row * 82, cell - 4, 76);
+        }
+        if (m_MaxNearbyRow)
+        {
+            float thumb = height * rows / totalRows;
+            float offset = (height - thumb) * m_NearbyRow / m_MaxNearbyRow;
+            Panel(m_Stash, x + width - 5, y + offset, 2, thumb, OLIVE);
+        }
+    }
+
+    protected void DrawRight()
+    {
+        m_Stash = Make("layer", m_Frame);
+        if (!m_StashAvailable)
+        {
+            m_RightHeading.SetText("ПОБЛИЗОСТИ");
+            DrawNearby();
+            return;
+        }
+
+        m_RightHeading.SetText("ЛИЧНЫЙ СХРОН");
+        PIM_State state = m_Player.PIM_ClientState;
         float y = m_Top + 58;
         float cell = Math.Min((m_RightW - 28) / state.Width, (m_Bottom - y - 44) / state.Height);
         float x = m_RightX + (m_RightW - state.Width * cell) / 2;
@@ -691,7 +759,7 @@ modded class InventoryMenu
         m_Highlight.Clear();
         DrawEquipment();
         DrawInventory();
-        DrawStash();
+        DrawRight();
         m_Overlay = Make("layer", m_Frame);
         for (int i = 0; i < 5; i++)
             m_Highlight.Insert(Panel(m_Overlay, 0, 0, 1, 1, AMBER));
@@ -703,6 +771,7 @@ modded class InventoryMenu
         m_Preview.UpdateItemInHands(m_Player.GetEntityInHands());
         m_PlayerStamp = PlayerStamp();
         m_StashStamp = StashStamp();
+        m_DrawnNearbyStamp = m_NearbyStamp;
     }
 
     protected string PlayerStamp()
@@ -823,7 +892,7 @@ modded class InventoryMenu
 
     protected bool Evaluate(PIM_Panel target, float x, float y, out PIM_Move command, out PIM_Rect mark)
     {
-        if (!m_Dragged || !m_Origin || !target)
+        if (!m_Dragged || !m_Origin || !target || target.Kind == NEARBY)
             return false;
 
         command = new PIM_Move;
@@ -916,7 +985,7 @@ modded class InventoryMenu
 
     bool PIM_PointerDown()
     {
-        if (!m_StashMode || !m_Player || m_Pending || m_PointerHeld)
+        if (!m_CustomVisible || !m_Player || m_Pending || m_PointerHeld)
             return false;
         float x;
         float y;
@@ -949,7 +1018,7 @@ modded class InventoryMenu
 
     bool PIM_PointerUp()
     {
-        if (!m_StashMode || !m_PointerHeld)
+        if (!m_CustomVisible || !m_PointerHeld)
             return false;
         m_ReleaseQueued = true;
         return true;
@@ -973,7 +1042,7 @@ modded class InventoryMenu
         {
             PIM_Move command;
             PIM_Rect mark;
-            if (m_DropRect.Contains(x, y))
+            if (m_DropRect.Contains(x, y) || (target && target.Kind == NEARBY && m_Origin.Kind != NEARBY))
                 DropItem(m_Dragged.ItemObject);
             else if (Evaluate(target, x, y, command, mark))
             {
@@ -1006,6 +1075,14 @@ modded class InventoryMenu
 
     protected void SendMove(PIM_Move command, EntityAI item)
     {
+        if (command.SourceKind == NEARBY)
+        {
+            if (!TakeNearby(command, item))
+                Message("Перемещение невозможно", 2);
+            m_RefreshIn = 0;
+            return;
+        }
+
         command.Request = ++m_NextRequest;
         m_Pending = command.Request;
         m_InFlight = command;
@@ -1013,6 +1090,41 @@ modded class InventoryMenu
         m_Await = 5;
         Message("Проверка перемещения…", 5);
         m_Player.PIM_Request(command, item);
+    }
+
+    protected bool TakeNearby(PIM_Move move, EntityAI item)
+    {
+        if (m_StashAvailable || !item || m_Nearby.Find(item) == -1 || !m_Player.CanManipulateInventory())
+            return false;
+        InventoryLocation src = new InventoryLocation;
+        if (!item.GetInventory().GetCurrentInventoryLocation(src) || src.GetType() != InventoryLocationType.GROUND)
+            return false;
+        InventoryLocation dst = new InventoryLocation;
+        if (move.TargetKind == PIM_Endpoint.EQUIP)
+            dst.SetAttachment(m_Player, item, move.SlotId);
+        else if (move.TargetKind == PIM_Endpoint.CARGO)
+        {
+            EntityAI owner = m_Player.GetInventory().FindAttachment(move.SlotId);
+            if (!owner)
+                return false;
+            if (g_Game.IsMultiplayer() && !PIM_Service.SameNet(owner, move.TargetLow, move.TargetHigh))
+                return false;
+            CargoBase cargo = owner.GetInventory().GetCargo();
+            if (!cargo || cargo.GetOwnerCargoIndex() != move.CargoIndex)
+                return false;
+            if (move.Merge)
+            {
+                ItemBase stack = ItemBase.Cast(PIM_Service.ItemAt(cargo, move.Row, move.Column, item));
+                if (!stack || !stack.CanBeCombined(item, true) || !GameInventory.CheckManipulatedObjectsDistances(item, m_Player, 3.0))
+                    return false;
+                stack.CombineItemsClient(ItemBase.Cast(item), true);
+                return true;
+            }
+            dst.SetCargoAuto(cargo, item, move.Row, move.Column, move.Flip);
+        }
+        else
+            return false;
+        return GameInventory.LocationCanAddEntity(dst) && m_Player.PredictiveTakeToDst(src, dst);
     }
 
     protected void QuickMoveNext()
@@ -1028,13 +1140,16 @@ modded class InventoryMenu
                 if (key != EntryKey(entry))
                     continue;
 
+                bool pickUp = source.Kind == PIM_Endpoint.STASH || source.Kind == NEARBY;
+                if (!pickUp && !m_StashAvailable)
+                    return;
                 m_Origin = source;
                 m_Dragged = entry;
                 foreach (PIM_Panel dest : m_Panels)
                 {
-                    if (source.Kind == PIM_Endpoint.STASH && dest.Kind != PIM_Endpoint.CARGO)
+                    if (pickUp && dest.Kind != PIM_Endpoint.CARGO)
                         continue;
-                    if (source.Kind != PIM_Endpoint.STASH && dest.Kind != PIM_Endpoint.STASH)
+                    if (!pickUp && dest.Kind != PIM_Endpoint.STASH)
                         continue;
                     for (int attempt = 0; attempt < 2; attempt++)
                     {
@@ -1119,13 +1234,16 @@ modded class InventoryMenu
         PIM_Move command;
         PIM_Rect mark;
         bool allowed;
-        if (m_DropRect.Contains(x, y))
+        PIM_Panel target = HitPanel(x, y);
+        if (m_DropRect.Contains(x, y) || (target && target.Kind == NEARBY && m_Origin.Kind != NEARBY))
         {
             mark = m_DropRect;
+            if (target && target.Kind == NEARBY)
+                mark = target.Rect;
             allowed = m_Dragged.ItemObject && m_Dragged.ItemObject.GetHierarchyRootPlayer() == m_Player && m_Player.CanDropEntity(m_Dragged.ItemObject);
         }
         else
-            allowed = Evaluate(HitPanel(x, y), x, y, command, mark);
+            allowed = Evaluate(target, x, y, command, mark);
         foreach (Widget piece : m_Highlight)
             piece.Show(false);
         if (allowed)
@@ -1150,14 +1268,22 @@ modded class InventoryMenu
             super.Update(timeslice);
             return;
         }
-        m_OpenGrace -= timeslice;
+        if (!m_CustomVisible)
+            SetCustomVisible(true);
         bool accessible = m_Player.PIM_ClientState && m_Player.PIM_ClientState.Available;
-        if (!m_StashMode && !accessible && (m_Player.PIM_ClientState || m_OpenGrace <= 0))
-            m_StockRoot.Show(true);
-        if (!m_StashMode)
-            super.Update(timeslice);
-        if (!accessible || !ItemManager.GetInstance().IsDragging())
-            SetStashMode(accessible);
+        if (accessible != m_StashAvailable)
+        {
+            CancelDrag();
+            m_Multi.Clear();
+            m_QuickQueue.Clear();
+            m_LastClickKey = "";
+            m_AnchorKey = "";
+            m_StashAvailable = accessible;
+            m_RefreshIn = 0;
+            Rebuild();
+        }
+        if (!m_StashAvailable)
+            VicinityItemManager.GetInstance().Update(timeslice);
         if (!m_Player.IsAlive())
         {
             g_Game.GetMission().HideInventory();
@@ -1188,7 +1314,7 @@ modded class InventoryMenu
             m_Pending = 0;
             m_InFlight = null;
             m_MoveSource = null;
-            if (m_StashMode && !m_PointerHeld)
+            if (m_CustomVisible && !m_PointerHeld)
                 Rebuild();
             m_RefreshIn = 0;
         }
@@ -1203,12 +1329,14 @@ modded class InventoryMenu
             m_QueryIn = 0.95;
         }
 
-        if (!m_StashMode)
+        if (!m_CustomVisible)
             return;
 
         if (m_RefreshIn <= 0 && !m_PointerHeld)
         {
             RefreshStats();
+            if (!m_StashAvailable)
+                m_NearbyStamp = RefreshNearby();
             m_RefreshIn = 0.19;
             if (m_FastRefresh > 0)
                 m_RefreshIn = 0.05;
@@ -1221,10 +1349,8 @@ modded class InventoryMenu
                 BuildFrame();
                 Rebuild();
             }
-            else if (m_PlayerStamp != PlayerStamp() || m_StashStamp != StashStamp())
+            else if (m_PlayerStamp != PlayerStamp() || m_StashStamp != StashStamp() || (!m_StashAvailable && m_NearbyStamp != m_DrawnNearbyStamp))
             {
-                if (m_Origin && m_Origin.Kind == PIM_Endpoint.STASH && (!m_Player.PIM_ClientState || !m_Player.PIM_ClientState.Available))
-                    CancelDrag();
                 Rebuild();
                 if (m_Scroll > m_MaxScroll)
                 {
@@ -1290,11 +1416,17 @@ modded class InventoryMenu
 
     bool PIM_Scroll(int wheel)
     {
-        if (!m_StashMode || !m_Player || m_PointerHeld)
+        if (!m_CustomVisible || !m_Player || m_PointerHeld)
             return false;
         float localX;
         float localY;
         Cursor(localX, localY);
+        if (!m_StashAvailable && m_MaxNearbyRow && localX >= m_RightX && localX < m_RightX + m_RightW && localY >= m_Top + 58 && localY < m_DropRect.Y)
+        {
+            m_NearbyRow = Math.Clamp(m_NearbyRow - wheel, 0, m_MaxNearbyRow);
+            Rebuild();
+            return true;
+        }
         if (localX < m_MidX || localX >= m_MidX + m_MidW || localY < m_MidTop || localY >= m_Bottom || !m_MaxScroll)
             return false;
         m_Scroll = Math.Clamp(m_Scroll - wheel * 48, 0, m_MaxScroll);
@@ -1317,7 +1449,7 @@ modded class InventoryMenu
 
     override bool OnKeyDown(Widget w, int x, int y, int key)
     {
-        if (m_StashMode && m_PointerHeld && (key == KeyCode.KC_R || key == KeyCode.KC_SPACE))
+        if (m_CustomVisible && m_PointerHeld && (key == KeyCode.KC_R || key == KeyCode.KC_SPACE))
         {
             if (!m_RotateKey)
                 RotateDragged();
@@ -1351,9 +1483,3 @@ class PIM_MenuInput extends ScriptedWidgetEventHandler
         return Menu && Menu.PIM_Scroll(wheel);
     }
 }
-
-
-
-
-
-
