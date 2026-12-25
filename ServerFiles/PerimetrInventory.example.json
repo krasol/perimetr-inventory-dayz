@@ -1,0 +1,18 @@
+{
+    "AccessPoints": [
+        {
+            "Position": [6366, 0, 2660],
+            "Radius": 4.0,
+            "Direction": 0.0,
+            "SpawnCrate": 1
+        },
+        {
+            "Position": [12018, 0, 9130],
+            "Radius": 0.0,
+            "HalfExtents": [12, 4, 8],
+            "Direction": 30.0,
+            "SpawnCrate": 0
+        }
+    ],
+    "VaultPosition": [32, -150, 32]
+}

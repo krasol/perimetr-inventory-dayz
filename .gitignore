@@ -1,0 +1,7 @@
+/build/
+*.biprivatekey
+*.RPT
+*.ADM
+*.mdmp
+/storage_*/
+/profiles/

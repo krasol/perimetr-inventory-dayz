@@ -1,0 +1,20 @@
+TextWidgetClass Text {
+ size 1 1
+ hexactpos 0
+ vexactpos 0
+ hexactsize 0
+ vexactsize 0
+ ignorepointer 1
+ clipchildren 1
+ text ""
+ font "gui/fonts/Metron"
+ color 1 1 1 1
+ "text color" 1 1 1 1
+ "size to text h" 0
+ "size to text v" 0
+ "exact text" 0
+ text_proportion 0.78
+ "text halign" left
+ "text valign" center
+}
+
